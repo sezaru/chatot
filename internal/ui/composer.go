@@ -886,7 +886,9 @@ func (c *Composer) refreshQuoteBar() {
 		return
 	}
 	c.quoteName.SetLabel(replyAuthorName(target, c.chatName))
-	c.quoteLabel.SetLabel(messageSnippet(target))
+	// One line, as the mockup's bar: ellipsizing alone cuts each line of a
+	// multi-line message, not the message, so a long one filled the column.
+	c.quoteLabel.SetLabel(oneLine(messageSnippet(target)))
 	setQuoteThumb(c.quoteThumb, client.QuoteThumbnail(target.Attachment))
 	c.quoteBar.SetVisible(true)
 }
