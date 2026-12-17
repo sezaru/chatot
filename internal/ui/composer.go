@@ -461,6 +461,7 @@ type Composer struct {
 	onSent       func(client.Message)
 	onSendResult func(localID string, msg client.Message, err error)
 	localSeq     int // see localMessageID
+	lanes        sendLanes
 }
 
 // NewComposer builds an empty, disabled-until-SetChat Composer backed by c.
@@ -930,7 +931,8 @@ func (c *Composer) submit() {
 }
 
 // dispatch sends msg the way WhatsApp does: the bubble appears at once with
-// a pending clock, and the send runs in the background. When it returns the
+// a pending clock, and the send runs in the background, after the chat's
+// earlier sends (see sendLanes), so they arrive as queued. When it returns the
 // row settles into the sent message (its server id, a tick) or, on an
 // error, into a failed bubble with a Retry. msg carries everything needed
 // to send it, so a retry is a plain re-dispatch of the same value.
@@ -952,7 +954,7 @@ func (c *Composer) dispatch(msg client.Message) {
 		c.onSent(msg)
 	}
 	pending := msg
-	go func() {
+	c.lanes.Go(msg.ChatJID, func() {
 		id, err := c.send(pending)
 		if err != nil {
 			log.Printf("chatot: send failed: %v", err)
@@ -967,7 +969,7 @@ func (c *Composer) dispatch(msg client.Message) {
 				c.onSendResult(pending.ID, sent, err)
 			}
 		})
-	}()
+	})
 }
 
 // send performs the network send for a dispatched message: text, a
@@ -1282,7 +1284,7 @@ func (c *Composer) onGIFChosen(r GIFResult) {
 	if c.pickerPopover != nil {
 		c.pickerPopover.Popdown()
 	}
-	go func() {
+	c.lanes.Go(jid, func() {
 		path, err := fetchGIFFile(context.Background(), r.SendURL, ".mp4")
 		if err != nil {
 			log.Printf("chatot: fetch gif: %v", err)
@@ -1305,7 +1307,7 @@ func (c *Composer) onGIFChosen(r GIFResult) {
 			Attachment: &client.Attachment{Kind: "video", MimeType: "video/mp4", LocalPath: path, IsGIF: true, Width: r.Width, Height: r.Height},
 		}
 		glib.IdleAdd(func() { c.onSent(msg) })
-	}()
+	})
 }
 
 // pickAttachment opens a file-choose dialog (filtered to images/videos when
@@ -1566,7 +1568,7 @@ func (c *Composer) sendLocation(res locationResult) {
 	action.Loc.Thumbnail = res.Thumbnail
 	c.refreshQuoteBar()
 
-	go func() {
+	c.lanes.Go(action.JID, func() {
 		id, err := c.c.SendLocation(context.Background(), action.JID, action.Loc, action.ReplyTo)
 		if err != nil {
 			log.Printf("chatot: send location failed: %v", err)
@@ -1581,7 +1583,7 @@ func (c *Composer) sendLocation(res locationResult) {
 			ReplyTo: action.ReplyTo, Location: &loc,
 		}
 		glib.IdleAdd(func() { c.onSent(msg) })
-	}()
+	})
 }
 
 // liveShare is an own live location in progress: the message it started
@@ -1604,7 +1606,7 @@ func (c *Composer) sendLiveLocation(res locationResult) {
 	}
 	c.refreshQuoteBar()
 
-	go func() {
+	c.lanes.Go(action.JID, func() {
 		id, err := c.c.SendLiveLocation(context.Background(), action.JID, action.Latitude, action.Longitude, action.DurationSecs)
 		if err != nil {
 			log.Printf("chatot: send live location failed: %v", err)
@@ -1625,7 +1627,7 @@ func (c *Composer) sendLiveLocation(res locationResult) {
 				c.onSent(msg)
 			}
 		})
-	}()
+	})
 }
 
 // trackLiveShare registers a live share and arms its expiry.
@@ -1694,7 +1696,7 @@ func (c *Composer) sendPoll(question string, options []string, multi bool) bool 
 		return false
 	}
 
-	go func() {
+	c.lanes.Go(action.JID, func() {
 		id, err := c.c.CreatePoll(context.Background(), action.JID, action.Name, action.Options, action.Selectable)
 		if err != nil {
 			log.Printf("chatot: create poll failed: %v", err)
@@ -1712,7 +1714,7 @@ func (c *Composer) sendPoll(question string, options []string, multi bool) bool 
 			Poll: &client.Poll{Name: action.Name, Options: opts, SelectableCount: action.Selectable},
 		}
 		glib.IdleAdd(func() { c.onSent(msg) })
-	}()
+	})
 	return true
 }
 
@@ -1735,7 +1737,7 @@ func (c *Composer) sendContact(jid, name, phone string) {
 	}
 	c.refreshQuoteBar()
 
-	go func() {
+	c.lanes.Go(action.JID, func() {
 		id, err := c.c.SendContact(context.Background(), action.JID, action.Contact, action.ReplyTo)
 		if err != nil {
 			log.Printf("chatot: send contact failed: %v", err)
@@ -1750,7 +1752,7 @@ func (c *Composer) sendContact(jid, name, phone string) {
 			ReplyTo: action.ReplyTo, Contact: &contact,
 		}
 		glib.IdleAdd(func() { c.onSent(msg) })
-	}()
+	})
 }
 
 // phoneFromJID extracts the phone-number portion of a WhatsApp JID
@@ -1815,10 +1817,23 @@ func (c *Composer) stopRecording() {
 		return
 	}
 
+	// Stop runs off the main loop: a paused-and-resumed note is joined by
+	// an ffmpeg re-encode there, which takes as long as the note is. It
+	// runs at once, outside the chat's send lane, or the mic would stay
+	// open while earlier sends upload; only the send waits its turn.
+	type stopped struct {
+		ogg []byte
+		dur int
+		err error
+	}
+	note := make(chan stopped, 1)
 	go func() {
-		// Stop runs off the main loop: a paused-and-resumed note is joined by
-		// an ffmpeg re-encode there, which takes as long as the note is.
-		oggBytes, dur, err := rec.Stop()
+		ogg, dur, err := rec.Stop()
+		note <- stopped{ogg, dur, err}
+	}()
+	c.lanes.Go(jid, func() {
+		n := <-note
+		oggBytes, dur, err := n.ogg, n.dur, n.err
 		if err != nil {
 			log.Printf("chatot: stop recording failed: %v", err)
 			return
@@ -1844,7 +1859,7 @@ func (c *Composer) stopRecording() {
 				Attachment: &client.Attachment{Kind: "audio", MimeType: "audio/ogg; codecs=opus", LocalPath: localPath, Voice: true},
 			})
 		})
-	}()
+	})
 }
 
 // resetRecordButton restores the mic button to its idle appearance and
