@@ -1800,8 +1800,16 @@ func (cv *ConversationView) appendMessage(msg client.Message) {
 		cv.refillRow(pos)
 		return
 	}
-	if !cv.typingShown {
-		cv.msgs = append(cv.msgs, msg)
+	// Messages do not arrive in time order: the backlog the server replays
+	// on connect comes in after anything sent meanwhile, and appended at
+	// the foot it buried the send under older messages. Each goes where
+	// its time puts it, as a reload from the store would show it.
+	at := threadInsertAt(cv.msgs, cv.threadLen(), msg.TS)
+	if at == 0 && cv.hasMore && cv.threadLen() > 0 {
+		// Older than the oldest loaded row: it belongs to a page not
+		// loaded yet, which brings it when the reader scrolls up. Shown
+		// here as well, that page would show it twice.
+		return
 	}
 	cv.byID[msg.ID] = msg
 
@@ -1820,24 +1828,36 @@ func (cv *ConversationView) appendMessage(msg client.Message) {
 	// just sent this message); someone scrolled up reading history keeps
 	// their place.
 	follow := msg.FromMe || cv.sticky
-	if cv.typingShown {
-		// Keep the typing sentinel last: the new row goes in front of it.
-		at := len(cv.msgs) - 1
-		cv.msgs = append(cv.msgs, client.Message{})
-		copy(cv.msgs[at+1:], cv.msgs[at:])
-		cv.msgs[at] = msg
-		cv.model.Splice(at, 0, msg)
-	} else {
-		cv.model.Append(msg)
-	}
+	// at is never past the typing sentinel, which stays last.
+	cv.msgs = slices.Insert(cv.msgs, at, msg)
+	cv.model.Splice(at, 0, msg)
 	// A picture that carries on an album goes into the grid on the run's
 	// first row, which is already showing.
 	if albumMember(msg) {
-		cv.refillRow(cv.positionOf(msg.ID))
+		cv.refillRow(at)
+	}
+	// A row that now follows the new one has a new predecessor: its day
+	// separator, and the album it may join, are worked out again.
+	if at+1 < cv.threadLen() {
+		cv.refillRow(at + 1)
 	}
 	if follow {
 		cv.scrollToBottom()
 	}
+}
+
+// threadInsertAt is where a message sent at ts goes among the first n rows
+// of msgs: after every row sent at or before it, so messages of the same
+// second keep their arrival order. A message with no time goes last.
+func threadInsertAt(msgs []client.Message, n int, ts int64) int {
+	at := n
+	if ts == 0 {
+		return at
+	}
+	for at > 0 && msgs[at-1].TS > ts {
+		at--
+	}
+	return at
 }
 
 // applyRevoke turns every loaded copy of msgID into a tombstone, and the
