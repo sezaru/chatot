@@ -68,8 +68,25 @@ nix run github:sezaru/chatot
 nix profile install github:sezaru/chatot
 ```
 
-On NixOS or Home Manager, add the flake as an input and put
-`chatot.packages.${system}.chatot` in your package list.
+**NixOS** without compiling: the `nix` branch is a flake that installs the
+newest release's prebuilt build (x86_64 and aarch64), linked against your
+own nixpkgs. Every release updates it, so `nix flake update chatot` is all
+an upgrade takes.
+
+```nix
+# flake.nix inputs
+chatot.url = "github:sezaru/chatot/nix";
+chatot.inputs.nixpkgs.follows = "nixpkgs";
+
+# NixOS configuration
+imports = [ inputs.chatot.nixosModules.default ];
+programs.chatot.enable = true;
+# programs.chatot.notificationSound = ./tone.oga;  # optional
+```
+
+For Home Manager, put `inputs.chatot.packages.${system}.chatot` in
+`home.packages`, or use the flake's `overlays.default`. The flake itself
+lives in `build-aux/nixos-flake/`; the release workflow publishes it.
 
 ## Building from source
 

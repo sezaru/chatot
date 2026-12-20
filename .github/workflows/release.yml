@@ -59,10 +59,23 @@ jobs:
           cp -L chatot-bundle chatot-${{ matrix.arch }}.AppImage
           chmod +x chatot-${{ matrix.arch }}.AppImage
           ls -l chatot-${{ matrix.arch }}.AppImage
+      # The bare binary and share/ that build-aux/nixos-flake installs from.
+      - name: NixOS tarball
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(nix eval --raw --accept-flake-config .#chatot.version)
+          fi
+          nix build --accept-flake-config .#chatot -o chatot-pkg
+          nix shell nixpkgs#patchelf -c build-aux/nixos-tarball.sh chatot-pkg "chatot_${version}_linux-$(uname -m).tar.gz"
+          ls -l chatot_*_linux-*.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: chatot-${{ matrix.arch }}-appimage
-          path: chatot-${{ matrix.arch }}.AppImage
+          path: |
+            chatot-${{ matrix.arch }}.AppImage
+            chatot_*_linux-*.tar.gz
           if-no-files-found: error
 
   release:
@@ -82,5 +95,55 @@ jobs:
           files: |
             dist/*.flatpak
             dist/*.AppImage
+            dist/chatot_*_linux-*.tar.gz
           prerelease: ${{ contains(github.ref_name, 'beta') }}
           generate_release_notes: true
+
+  # Publishes build-aux/nixos-flake to the `nix` branch with nix/sources.json
+  # pointing at this release's tarballs, so `github:sezaru/chatot/nix` always
+  # installs the newest release without compiling anything.
+  nixos-flake:
+    name: NixOS flake
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chatot-*-appimage
+          path: assets
+          merge-multiple: true
+      - name: Update the nix branch
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          entry() { # FILE
+            [ -f "assets/$1" ] || { echo "::error::$1 isn't in the release"; exit 1; }
+            jq -n --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$1" \
+              --arg hash "sha256-$(openssl dgst -sha256 -binary "assets/$1" | base64)" \
+              '{url: $url, hash: $hash}'
+          }
+          x86=$(entry "chatot_${version}_linux-x86_64.tar.gz")
+          arm=$(entry "chatot_${version}_linux-aarch64.tar.gz")
+
+          if git fetch --depth 1 origin nix; then
+            git worktree add pub FETCH_HEAD
+          else
+            git worktree add --orphan -b nix pub
+          fi
+          find pub -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a build-aux/nixos-flake/. pub/
+          jq -n --arg version "$version" --argjson x86 "$x86" --argjson arm "$arm" \
+            '{version: $version, "x86_64-linux": $x86, "aarch64-linux": $arm}' > pub/nix/sources.json
+
+          cd pub
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "chatot $TAG for NixOS"
+          git push origin HEAD:refs/heads/nix

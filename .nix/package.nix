@@ -3,7 +3,8 @@
 # pixbuf loaders (SVG), ffmpeg/poppler on PATH, and the mockup's UI fonts;
 # plus the .desktop entry, AppStream metadata and icons under share/ so
 # the shell, dock and notifications show chatot's own mark for app id
-# com.sezdm.chatot.
+# com.sezdm.chatot. build-aux/nixos-flake/nix/package.nix repeats this
+# wrapper around the prebuilt release binary; change both together.
 {
   lib,
   buildGoModule,
