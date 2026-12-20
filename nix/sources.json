@@ -1,0 +1,11 @@
+{
+  "version": "0.18.18-beta",
+  "x86_64-linux": {
+    "url": "https://github.com/sezaru/chatot/releases/download/v0.18.18-beta/chatot_0.18.18-beta_linux-x86_64.tar.gz",
+    "hash": "sha256-lK/OsxU6+jMlzBIQ87nini3SaQm6d50MKMJFmpSh1U0="
+  },
+  "aarch64-linux": {
+    "url": "https://github.com/sezaru/chatot/releases/download/v0.18.18-beta/chatot_0.18.18-beta_linux-aarch64.tar.gz",
+    "hash": "sha256-hoN3+I1KdndXLXlr0Mrpj1PQFY1n8Uhn4Sy4EevwF1I="
+  }
+}
