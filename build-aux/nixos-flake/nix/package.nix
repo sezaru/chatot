@@ -20,7 +20,7 @@
   vulkan-loader,
   librsvg,
   webp-pixbuf-loader,
-  runCommand,
+  runCommandLocal,
   adwaita-icon-theme,
   gst_all_1,
   ffmpeg,
@@ -50,7 +50,7 @@
   # GDK reads one GDK_PIXBUF_MODULE_FILE: gdk-pixbuf's own loaders plus SVG
   # (the app's mark) and WebP (stickers).
   pixbufLoaders =
-    runCommand "chatot-pixbuf-loaders.cache" {
+    runCommandLocal "chatot-pixbuf-loaders.cache" {
       nativeBuildInputs = [gdk-pixbuf.dev];
     } ''
       gdk-pixbuf-query-loaders \
@@ -96,6 +96,9 @@ in
 
     dontConfigure = true;
     dontBuild = true;
+    # Unpacking and relinking takes seconds; a remote builder would first have
+    # to fetch the whole GTK/GStreamer closure (aarch64 ones may be emulated).
+    preferLocalBuild = true;
 
     installPhase = ''
       runHook preInstall
